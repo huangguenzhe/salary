@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>薪資計算系統 (純 HTML + SQLite)</title>
+  <!-- 載入瀏覽器版 SQLite (sql.js) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+      background-color: #f4f6f9;
+      color: #222;
+      margin: 0;
+      padding: 24px 16px;
+    }
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 12px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+    }
+    .top-bar {
+      background: #1e293b;
+      color: #fff;
+      padding: 20px;
+      border-radius: 12px 12px 0 0;
+    }
+    .header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .header-row h1 {
+      margin: 0;
+      font-size: 20px;
+    }
+    .year-selector {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .year-selector button {
+      background: #334155;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .year-selector button:hover { background: #475569; }
+    .year-selector span {
+      font-weight: bold;
+      font-size: 16px;
+      min-width: 65px;
+      text-align: center;
+    }
+    .month-tabs {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+    }
+    @media (min-width: 600px) {
+      .month-tabs { grid-template-columns: repeat(12, 1fr); }
+    }
+    .month-btn {
+      background: #334155;
+      color: #cbd5e1;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 0;
+      cursor: pointer;
+      font-size: 14px;
+      transition: all 0.15s;
+    }
+    .month-btn:hover { background: #475569; color: #fff; }
+    .month-btn.active {
+      background: #3b82f6;
+      color: #fff;
+      font-weight: bold;
+    }
+
+    /* 最上方結算統計區（捲動時固定於頂部） */
+    .summary-header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      padding: 16px 20px;
+      background: #eff6ff;
+      border-bottom: 2px solid #bfdbfe;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+    }
+    .summary-card {
+      background: #fff;
+      border: 1px solid #dbeafe;
+      border-radius: 8px;
+      padding: 12px;
+      text-align: center;
+    }
+    .summary-label {
+      font-size: 13px;
+      color: #64748b;
+      margin-bottom: 4px;
+    }
+    .summary-value {
+      font-size: 22px;
+      font-weight: bold;
+      color: #0f172a;
+    }
+    .summary-value.highlight {
+      color: #2563eb;
+    }
+
+    .settings-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 20px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .rate-control {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    .rate-control input {
+      width: 100px;
+      padding: 7px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 15px;
+      text-align: right;
+    }
+    .btn {
+      border: none;
+      border-radius: 6px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .btn-primary { background: #10b981; color: #fff; }
+    .btn-primary:hover { background: #059669; }
+    .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; }
+    .btn-outline:hover { background: #f1f5f9; }
+
+    .db-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .save-status {
+      font-size: 12px;
+      color: #64748b;
+      padding: 6px 20px;
+      background: #fff;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: right;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 10px 16px;
+      border-bottom: 1px solid #f1f5f9;
+      text-align: center;
+    }
+    th {
+      background: #f1f5f9;
+      color: #475569;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    tr:last-child td {
+      border-bottom: none;
+    }
+    tr.weekend { background-color: #fffbeb; }
+    .hours-input {
+      width: 90px;
+      padding: 6px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      text-align: right;
+      font-size: 15px;
+    }
+    .hours-input:focus {
+      outline: none;
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+    }
+    .date-cell { font-weight: 500; color: #334155; }
+    .weekday-sun { color: #ef4444; font-weight: bold; }
+    .weekday-sat { color: #2563eb; font-weight: bold; }
+    .amount-cell {
+      font-weight: 600;
+      color: #0f172a;
+      text-align: right;
+      padding-right: 28px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 最上方：月份分類 -->
+    <div class="top-bar">
+      <div class="header-row">
+        <h1>薪資計算系統 (SQLite)</h1>
+        <div class="year-selector">
+          <button id="prev-year">◀ 上一年</button>
+          <span id="current-year"></span>
+          <button id="next-year">下一年 ▶</button>
+        </div>
+      </div>
+      <div class="month-tabs" id="month-tabs"></div>
+    </div>
+
+    <!-- 結算統計區（置頂且隨捲動固定） -->
+    <div class="summary-header">
+      <div class="summary-card">
+        <div class="summary-label">本月出勤天數</div>
+        <div class="summary-value" id="total-days">0 天</div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-label">本月總時數</div>
+        <div class="summary-value" id="total-hours">0 小時</div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-label">本月薪資總計</div>
+        <div class="summary-value highlight" id="total-salary">$0</div>
+      </div>
+    </div>
+
+    <!-- 統一設定時薪 + SQLite 匯出入 -->
+    <div class="settings-bar">
+      <div class="rate-control">
+        <label for="hourly-rate">統一時薪 (NT$)：</label>
+        <input type="number" id="hourly-rate" min="0" step="1" />
+        <button class="btn btn-primary" id="save-rate-btn">套用並儲存</button>
+      </div>
+      <div class="db-actions">
+        <button class="btn btn-outline" id="export-db-btn">匯出 .db</button>
+        <button class="btn btn-outline" id="import-db-btn">匯入 .db</button>
+        <input type="file" id="import-file" accept=".db,.sqlite,.sqlite3" style="display:none;" />
+      </div>
+    </div>
+    <div class="save-status" id="save-status">正在初始化 SQLite 資料庫...</div>
+
+    <!-- 每日工時與薪資列表 -->
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 30%;">填入工時 (小時)</th>
+          <th style="width: 35%;">日期</th>
+          <th style="width: 35%; text-align: right; padding-right: 28px;">當日計算金額 (NT$)</th>
+        </tr>
+      </thead>
+      <tbody id="days-tbody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const IDB_NAME = "SalarySQLiteStorage";
+    const IDB_STORE = "db_store";
+    const IDB_KEY = "salary_sqlite_file";
+
+    let SQL = null;
+    let db = null;
+
+    const today = new Date();
+    let currentYear = today.getFullYear();
+    let currentMonth = today.getMonth() + 1;
+    let hourlyRate = 190;
+
+    const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+    const yearEl = document.getElementById("current-year");
+    const monthTabsEl = document.getElementById("month-tabs");
+    const rateInput = document.getElementById("hourly-rate");
+    const statusEl = document.getElementById("save-status");
+    const tbody = document.getElementById("days-tbody");
+
+    function setStatus(msg) {
+      statusEl.textContent = msg;
+    }
+
+    function openIDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function loadDBFromIDB() {
+      const idb = await openIDB();
+      return new Promise((resolve, reject) => {
+        const tx = idb.transaction(IDB_STORE, "readonly");
+        const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveDBToIDB() {
+      const data = db.export();
+      const idb = await openIDB();
+      return new Promise((resolve, reject) => {
+        const tx = idb.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).put(data, IDB_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function initSQLite() {
+      SQL = await initSqlJs({
+        locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`
+      });
+
+      const savedData = await loadDBFromIDB();
+      db = savedData ? new SQL.Database(new Uint8Array(savedData)) : new SQL.Database();
+
+      db.run(`
+        CREATE TABLE IF NOT EXISTS settings (
+          key TEXT PRIMARY KEY,
+          value REAL NOT NULL
+        );
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('hourly_rate', 190);
+        CREATE TABLE IF NOT EXISTS work_logs (
+          work_date TEXT PRIMARY KEY,
+          hours REAL NOT NULL DEFAULT 0
+        );
+      `);
+
+      await saveDBToIDB();
+      loadMonthData();
+      setStatus("SQLite 資料庫已就緒（自動儲存於本機瀏覽器）");
+    }
+
+    function getHourlyRateFromDB() {
+      const res = db.exec("SELECT value FROM settings WHERE key = 'hourly_rate'");
+      return res.length > 0 ? res[0].values[0][0] : 190;
+    }
+
+    function getMonthLogsFromDB(year, month) {
+      const prefix = `${year}-${String(month).padStart(2, "0")}-%`;
+      const stmt = db.prepare("SELECT work_date, hours FROM work_logs WHERE work_date LIKE ?");
+      stmt.bind([prefix]);
+      const logs = {};
+      while (stmt.step()) {
+        const row = stmt.getAsObject();
+        logs[row.work_date] = row.hours;
+      }
+      stmt.free();
+      return logs;
+    }
+
+    function renderMonthTabs() {
+      yearEl.textContent = `${currentYear} 年`;
+      monthTabsEl.innerHTML = "";
+      for (let m = 1; m <= 12; m++) {
+        const btn = document.createElement("button");
+        btn.className = `month-btn ${m === currentMonth ? "active" : ""}`;
+        btn.textContent = `${m}月`;
+        btn.onclick = () => {
+          currentMonth = m;
+          loadMonthData();
+        };
+        monthTabsEl.appendChild(btn);
+      }
+    }
+
+    function loadMonthData() {
+      renderMonthTabs();
+      hourlyRate = getHourlyRateFromDB();
+      rateInput.value = hourlyRate;
+      const logs = getMonthLogsFromDB(currentYear, currentMonth);
+      renderDaysTable(logs);
+    }
+
+    function renderDaysTable(logs) {
+      tbody.innerHTML = "";
+      const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const mm = String(currentMonth).padStart(2, "0");
+        const dd = String(day).padStart(2, "0");
+        const dateStr = `${currentYear}-${mm}-${dd}`;
+        const dayOfWeek = new Date(currentYear, currentMonth - 1, day).getDay();
+        const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+        const hours = logs[dateStr] ?? "";
+
+        const tr = document.createElement("tr");
+        if (isWeekend) tr.classList.add("weekend");
+
+        const weekdayClass =
+          dayOfWeek === 0 ? "weekday-sun" : dayOfWeek === 6 ? "weekday-sat" : "";
+
+        tr.innerHTML = `
+          <td>
+            <input
+              type="number"
+              class="hours-input"
+              data-date="${dateStr}"
+              value="${hours}"
+              min="0"
+              max="24"
+              step="0.5"
+              placeholder="0"
+            />
+          </td>
+          <td class="date-cell">
+            ${dateStr} (<span class="${weekdayClass}">${weekdays[dayOfWeek]}</span>)
+          </td>
+          <td class="amount-cell" id="amt-${dateStr}">
+            ${formatCurrency((parseFloat(hours) || 0) * hourlyRate)}
+          </td>
+        `;
+
+        const input = tr.querySelector(".hours-input");
+        input.addEventListener("input", () => {
+          const val = parseFloat(input.value) || 0;
+          updateRowAmount(dateStr, val);
+          updateSummary();
+        });
+
+        input.addEventListener("change", async () => {
+          await saveWorkLog(dateStr, input.value);
+        });
+
+        tbody.appendChild(tr);
+      }
+      updateSummary();
+    }
+
+    function formatCurrency(amount) {
+      return "$" + Math.round(amount).toLocaleString("zh-TW");
+    }
+
+    function updateRowAmount(dateStr, hours) {
+      const cell = document.getElementById(`amt-${dateStr}`);
+      if (cell) cell.textContent = formatCurrency((hours || 0) * hourlyRate);
+    }
+
+    function updateSummary() {
+      let totalDays = 0;
+      let totalHours = 0;
+
+      document.querySelectorAll(".hours-input").forEach((input) => {
+        const h = parseFloat(input.value) || 0;
+        if (h > 0) {
+          totalDays += 1;
+          totalHours += h;
+        }
+      });
+
+      totalHours = Math.round(totalHours * 100) / 100;
+      document.getElementById("total-days").textContent = `${totalDays} 天`;
+      document.getElementById("total-hours").textContent = `${totalHours} 小時`;
+      document.getElementById("total-salary").textContent = formatCurrency(totalHours * hourlyRate);
+    }
+
+    async function saveWorkLog(dateStr, hoursValue) {
+      const val = parseFloat(hoursValue);
+      if (isNaN(val) || val <= 0) {
+        db.run("DELETE FROM work_logs WHERE work_date = ?", [dateStr]);
+      } else {
+        db.run("INSERT OR REPLACE INTO work_logs (work_date, hours) VALUES (?, ?)", [dateStr, val]);
+      }
+      await saveDBToIDB();
+      setStatus(`已儲存 ${dateStr} 工時至 SQLite`);
+    }
+
+    document.getElementById("save-rate-btn").addEventListener("click", async () => {
+      const newRate = parseFloat(rateInput.value);
+      if (isNaN(newRate) || newRate < 0) return;
+      db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('hourly_rate', ?)", [newRate]);
+      await saveDBToIDB();
+      hourlyRate = newRate;
+      document.querySelectorAll(".hours-input").forEach((input) => {
+        updateRowAmount(input.dataset.date, parseFloat(input.value) || 0);
+      });
+      updateSummary();
+      setStatus(`統一時薪已更新為 $${newRate} 並寫入 SQLite`);
+    });
+
+    document.getElementById("export-db-btn").addEventListener("click", () => {
+      const data = db.export();
+      const blob = new Blob([data], { type: "application/x-sqlite3" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "salary.db";
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatus("已匯出 salary.db");
+    });
+
+    const importFileInput = document.getElementById("import-file");
+    document.getElementById("import-db-btn").addEventListener("click", () => importFileInput.click());
+    importFileInput.addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const buffer = await file.arrayBuffer();
+      db = new SQL.Database(new Uint8Array(buffer));
+      await saveDBToIDB();
+      loadMonthData();
+      setStatus(`已成功匯入 ${file.name}`);
+      importFileInput.value = "";
+    });
+
+    document.getElementById("prev-year").onclick = () => { currentYear--; loadMonthData(); };
+    document.getElementById("next-year").onclick = () => { currentYear++; loadMonthData(); };
+
+    initSQLite();
+  </script>
+</body>
+</html>
